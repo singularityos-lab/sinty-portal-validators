@@ -1,0 +1,39 @@
+package sinty.portal.validator
+
+import texts
+
+fn words(line String) texts.List {
+    texts.Split(line, 32)
+}
+
+test "options take a value after = or as the next word" {
+    const line = "--fd=3 --ruleset notification --sandbox"
+    const options = Parse(words(line), true)
+    expect(options.Descriptor == 3 && options.Ruleset == "notification")
+    expect(options.Sandbox && options.Failure == "")
+}
+
+test "descriptors are read like strtoll with base 0" {
+    expect(Parse(words("--fd=0x10"), false).Descriptor == 16)
+    expect(Parse(words("--fd=010"), false).Descriptor == 8)
+    expect(Parse(words("--fd=-1"), false).Descriptor == -1)
+}
+
+test "refused options give GOption's messages" {
+    expect(Parse(words("--bogus"), false).Failure == "Unknown option --bogus")
+    expect(Parse(words("--ruleset=desktop"), false).Failure ==
+        "Unknown option --ruleset=desktop")
+    expect(Parse(words("--fd=3 --fd"), false).Failure ==
+        "Missing argument for --fd")
+    expect(Parse(words("--fd=abc"), false).Failure ==
+        "Cannot parse integer value “abc” for --fd")
+    expect(Parse(words("--fd=99999999999"), false).Failure ==
+        "Integer value “99999999999” for --fd out of range")
+    expect(Parse(words("--ruleset=foo"), true).Failure ==
+        "Invalid ruleset 'foo'. Accepted values are: desktop, notification")
+}
+
+test "help stops reading, and -- ends the options" {
+    expect(Parse(words("--fd=3 -? --bogus"), false).Help)
+    expect(Parse(words("-- --fd=3"), false).Descriptor == -1)
+}

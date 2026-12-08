@@ -1,0 +1,200 @@
+package sinty.portal.validate.icon
+
+import sinty.portal.validator
+import std.bytes
+import std.format
+import std.io
+import std.text
+import texts
+
+extern c fn bufferNative(size u64) *u8 as icon_buffer
+extern c fn releaseNative(buffer *u8) void as icon_release
+extern c fn decodeNative(
+    data *const u8,
+    size u64,
+    out *u8,
+    outSize u64
+) i32 as icon_decode
+
+// The limits of a ruleset: the largest raster and vector icon side, and
+// the largest file. The desktop and notification rulesets share them.
+struct Ruleset {
+    raster i32
+    vector i32
+    file u64
+}
+
+// What gdk-pixbuf made of the icon.
+struct Decoded {
+    code i32
+    text String
+}
+
+fn help() String {
+    "Usage:\n" +
+        "  xdg-desktop-portal-validate-icon [OPTION…]\n\n" +
+        "Help Options:\n" +
+        "  -h, --help            Show help options\n\n" +
+        "Application Options:\n" +
+        "  --sandbox             Run in a sandbox\n" +
+        "  --path=PATH           Read icon data from given file path. " +
+        "Required to be from a trusted source.\n" +
+        "  --fd=FD               Read icon data from given file descriptor. " +
+        "Required to be from a trusted source or to be sealed\n" +
+        "  --ruleset=RULESET     The icon validator ruleset to apply. " +
+        "Accepted values: desktop, notification\n\n"
+}
+
+fn main(all [String]) i32 {
+    var given = texts.NewList()
+    var index usize = 0
+    while index < len(all) {
+        given.Append(text.Copy(all[index]))
+        index += 1
+    }
+    const options = validator.Parse(given, true)
+    if options.Help {
+        // A closed standard output leaves nobody to read the usage.
+        discard io.WriteStdoutText(help())
+        return 0
+    }
+    if options.Failure != "" {
+        validator.Complain("Error: " + options.Failure)
+        return 1
+    }
+    if options.Ruleset == "" {
+        validator.Complain("Error: A ruleset must be given with --ruleset")
+        return 1
+    }
+    start(options)
+}
+
+fn start(options validator.Options) i32 {
+    if options.PathGiven && options.Descriptor != -1 {
+        validator.Complain("Error: Only --path or --fd can be given")
+        return 1
+    }
+    var descriptor = options.Descriptor
+    if options.PathGiven {
+        const opened = validator.OpenPath(options.Path) else why {
+            validator.Complain(why)
+            return 1
+        }
+        descriptor = opened
+    }
+    if descriptor == -1 {
+        validator.Complain("Error: Either --path or --fd needs to be " +
+            "given\n\n" + help())
+        return 1
+    }
+    if options.Sandbox {
+        var extra = texts.NewList()
+        extra.Append("--ruleset")
+        extra.Append(text.Copy(options.Ruleset))
+        return validator.Rerun(descriptor, extra)
+    }
+    validate(descriptor, limits())
+}
+
+fn limits() Ruleset {
+    Ruleset { raster = 512 vector = 4096 file = 4194304 }
+}
+
+fn validate(descriptor i32, ruleset Ruleset) i32 {
+    const data = validator.ReadInput(descriptor) else why {
+        validator.Complain("Failed to create mapped file for image: " + why)
+        return 1
+    }
+    const size = data.Len() else {
+        return 1
+    }
+    if size == 0 {
+        validator.Complain("Image is 0 bytes")
+        return 1
+    }
+    if size > ruleset.file {
+        validator.Complain("Image is bigger then the allowed size")
+        return 1
+    }
+    const decoded = decode(data, size)
+    if decoded.code != 0 {
+        validator.Complain(decodeFailure(decoded))
+        return 1
+    }
+    checkShape(texts.Lines(decoded.text), ruleset)
+}
+
+fn decodeFailure(decoded Decoded) String {
+    if decoded.code == 3 return "Image format not recognized"
+    "Failed to load image: " + decoded.text
+}
+
+fn checkShape(lines texts.List, ruleset Ruleset) i32 {
+    const name = lines.At(0)
+    const width = lines.At(1)
+    const height = lines.At(2)
+    if name != "png" && name != "jpeg" && name != "svg" {
+        validator.Complain("Image format " + name + " not accepted")
+        return 1
+    }
+    if width != height {
+        validator.Complain("Expected a square image but got: " + width + "x" +
+            height)
+        return 1
+    }
+    var largest = ruleset.raster
+    if name == "svg" {
+        largest = ruleset.vector
+    }
+    const side = texts.ParseUnsigned(width, 10, 31) else {
+        return 1
+    }
+    const bound = u64.From(largest) else {
+        return 1
+    }
+    if side > bound {
+        const limit = format.I32(largest)
+        validator.Complain("Image too large (" + width + "x" + height +
+            "). Max. size " + limit + "x" + limit)
+        return 1
+    }
+    var entries = texts.NewList()
+    entries.Append("format=" + name)
+    entries.Append("width=" + width)
+    validator.Report("Icon Validator", entries)
+    0
+}
+
+fn decode(data bytes.Bytes, size u64) Decoded {
+    const capacity u64 = 4096
+    var code i32 = 1
+    var message = ""
+    // SAFETY: both buffers hold the sizes given until they are released.
+    unsafe {
+        const source = bufferNative(size)
+        const target = bufferNative(capacity)
+        const filled = data.CopyToRaw(source, size)
+        match filled {
+            Ok: {
+                code = decodeNative(source, size, target, capacity - 1)
+            }
+            Err(error): {}
+        }
+        const copied = bytes.CopyFromRaw(target, capacity)
+        releaseNative(source)
+        releaseNative(target)
+        match copied {
+            Ok(out): {
+                message = untilNul(out)
+            }
+            Err(error): {}
+        }
+    }
+    Decoded { code = code text = message }
+}
+
+fn untilNul(data bytes.Bytes) String {
+    const whole = texts.Lossy(data)
+    const halves = texts.Cut(whole, "\0")
+    text.Copy(halves.Before)
+}

@@ -1,0 +1,4 @@
+format foundation.workspace/v1
+member validator validator library
+member xdg-desktop-portal-validate-icon xdg-desktop-portal-validate-icon
+member xdg-desktop-portal-validate-sound xdg-desktop-portal-validate-sound

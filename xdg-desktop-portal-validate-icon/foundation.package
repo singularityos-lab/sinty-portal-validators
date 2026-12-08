@@ -1,0 +1,15 @@
+format foundation.package/v1
+name sinty.portal.validate.icon
+version 0.1.0
+language 1
+fcs strict
+target linux
+source src
+native_source native/icon.c target linux
+native_link gdk_pixbuf-2.0 target linux
+native_link gobject-2.0 target linux
+native_link glib-2.0 target linux
+foreign c icon-native 0.1.0 path native abi c/v1
+dependency sinty.portal.validator 0.1.0 path ../validator
+dependency linux ^0.2.18 registry foundation
+dependency texts ^0.1.13 registry foundation

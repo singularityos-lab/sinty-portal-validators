@@ -1,0 +1,97 @@
+package sinty.portal.validate.sound
+
+import linux
+import sinty.portal.validator
+import std.bytes
+import std.io
+import std.text
+import texts
+
+extern c fn bufferNative(size u64) *u8 as sound_buffer
+extern c fn releaseNative(buffer *u8) void as sound_release
+extern c fn discoverNative(
+    descriptor i32,
+    out *u8,
+    outSize u64
+) i32 as sound_discover
+
+fn help() String {
+    "Usage:\n" +
+        "  xdg-desktop-portal-validate-sound [OPTION…]\n\n" +
+        "Help Options:\n" +
+        "  -h, --help       Show help options\n\n" +
+        "Application Options:\n" +
+        "  --sandbox        Run in a sandbox\n" +
+        "  --path=PATH      Read sound data from given file path\n" +
+        "  --fd=FD          Read sound data from given file descriptor\n\n"
+}
+
+fn main(all [String]) i32 {
+    var given = texts.NewList()
+    var index usize = 0
+    while index < len(all) {
+        given.Append(text.Copy(all[index]))
+        index += 1
+    }
+    const options = validator.Parse(given, false)
+    if options.Help {
+        // A closed standard output leaves nobody to read the usage.
+        discard io.WriteStdoutText(help())
+        return 0
+    }
+    if options.Failure != "" {
+        validator.Complain("Error: " + options.Failure)
+        return 1
+    }
+    start(options)
+}
+
+fn start(options validator.Options) i32 {
+    if options.PathGiven && options.Descriptor != -1 {
+        validator.Complain("Error: Only --path or --fd can be given")
+        return 1
+    }
+    var descriptor = options.Descriptor
+    if options.PathGiven {
+        const opened = validator.OpenPath(options.Path) else why {
+            validator.Complain(why)
+            return 1
+        }
+        descriptor = opened
+    }
+    if descriptor == -1 {
+        validator.Complain("Error: Either --path or --fd needs to be " +
+            "given\n\n" + help())
+        return 1
+    }
+    if options.Sandbox return validator.Rerun(descriptor, texts.NewList())
+    validate(descriptor)
+}
+
+fn validate(descriptor i32) i32 {
+    const capacity u64 = 4096
+    var code i32 = 1
+    var message = ""
+    // SAFETY: the buffer holds the size given until it is released.
+    unsafe {
+        const target = bufferNative(capacity)
+        code = discoverNative(descriptor, target, capacity - 1)
+        const copied = bytes.CopyFromRaw(target, capacity)
+        releaseNative(target)
+        match copied {
+            Ok(out): {
+                message = text.Copy(texts.Cut(texts.Lossy(out), "\0").Before)
+            }
+            Err(error): {}
+        }
+    }
+    if code != 0 {
+        validator.Complain(message)
+        return code
+    }
+    linux.CloseDescriptor(descriptor)
+    var entries = texts.NewList()
+    entries.Append("format=" + message)
+    validator.Report("Sound Validator", entries)
+    0
+}

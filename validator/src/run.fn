@@ -1,0 +1,145 @@
+package sinty.portal.validator
+
+import linux
+import sandbox
+import std.bytes
+import std.env
+import std.format
+import std.io
+import std.text
+import texts
+
+// Writes a line on standard error.
+fn Complain(line String) void {
+    // A closed standard error leaves nobody to tell.
+    discard io.WriteStderrText(line + "\n")
+}
+
+// Prints the result as GKeyFile writes it: the group, then one
+// `key=value` line for each entry, in order.
+fn Report(group String, entries texts.List) void {
+    var shown = "[" + group + "]\n"
+    var index = 0
+    while index < entries.Len() {
+        shown = shown + entries.At(index) + "\n"
+        index += 1
+    }
+    // A closed standard output leaves nobody to read the result.
+    discard io.WriteStdoutText(shown)
+}
+
+// Opens the file given with --path; the descriptor stays open in the
+// sandbox, where the validator reads it with --fd.
+fn OpenPath(path String) Result<i32, String> {
+    const opened = linux.OpenFile(path, linux.ReadOnlyFlag(), 0) else {
+        return .Err("Error: Couldn't open file")
+    }
+    .Ok(opened)
+}
+
+// Reads the whole file behind a descriptor, from its start whatever was
+// read from it before.
+fn ReadInput(descriptor i32) Result<own bytes.Bytes, String> {
+    const size = linux.DescriptorSize(descriptor) else why {
+        return .Err(linux.Describe(why))
+    }
+    const builder = bytes.NewBuilder(size + 1) else {
+        return .Err("out of memory")
+    }
+    var whole = builder
+    var offset u64 = 0
+    while offset < size {
+        const part = linux.ReadAt(descriptor, offset, size - offset) else why {
+            return .Err(linux.Describe(why))
+        }
+        const got = part.Len() else {
+            return .Err("out of memory")
+        }
+        if got == 0 break
+        whole.Write(part) else {
+            return .Err("out of memory")
+        }
+        offset += got
+    }
+    const finished = whole.Finish() else {
+        return .Err("out of memory")
+    }
+    .Ok(finished)
+}
+
+// Runs this validator again in a sandbox with no network, no other
+// processes, a private /tmp and /dev, and the host's /usr read-only, to
+// read the input with --fd, then `extra`. Returns its exit status.
+fn Rerun(descriptor i32, extra texts.List) i32 {
+    const self = linux.ReadLink("/proc/self/exe") else {
+        Complain("Error: failed to read /proc/self/exe")
+        return 1
+    }
+    var box = sandbox.New()
+    box.UnshareIpc()
+    box.UnshareNet()
+    box.UnsharePid()
+    box.Tmpfs("/tmp")
+    box.Proc("/proc")
+    box.Dev("/dev")
+    box.ReadOnlyBind("/usr", "/usr")
+    box.ReadOnlyBindIfPresent("/etc/ld.so.cache", "/etc/ld.so.cache")
+    box.ReadOnlyBind(self, self)
+    systemDirectories(&box)
+    box.ChangeDirectory("/")
+    box.ClearEnvironment()
+    box.SetVariable("GIO_USE_VFS", "local")
+    carryVariable(&box, "G_MESSAGES_DEBUG")
+    carryVariable(&box, "G_MESSAGES_PREFIXED")
+    box.EndWithParent()
+    box.KeepDescriptor(descriptor)
+    var arguments = texts.NewList()
+    arguments.Append(text.Copy(self))
+    arguments.Append("--fd")
+    arguments.Append(format.I32(descriptor))
+    var index = 0
+    while index < extra.Len() {
+        arguments.Append(text.Copy(extra.At(index)))
+        index += 1
+    }
+    const status = box.Run(self, arguments) else why {
+        Complain("Error: " + why)
+        return 1
+    }
+    status
+}
+
+// Shows /bin, /lib32, /lib64, /lib and /sbin as links into /usr where the
+// host merged them there, as themselves elsewhere.
+fn systemDirectories(&box sandbox.Sandbox) void {
+    const names = texts.Split("bin lib32 lib64 lib sbin", 32)
+    var index = 0
+    while index < names.Len() {
+        const absolute = "/" + names.At(index)
+        index += 1
+        if !exists(absolute) continue
+        if linux.SameFile(absolute, "/usr" + absolute) {
+            box.Symlink("/usr/" + absolute, absolute)
+            continue
+        }
+        box.ReadOnlyBind(absolute, absolute)
+    }
+}
+
+fn carryVariable(&box sandbox.Sandbox, name String) void {
+    const found = env.Get(name) else {
+        return
+    }
+    match found {
+        Some(value): box.SetVariable(name, value)
+        None: {}
+    }
+}
+
+fn exists(path String) bool {
+    const found = linux.Status(path)
+    match found {
+        Ok(_): true
+        Err(_): false
+    }
+}

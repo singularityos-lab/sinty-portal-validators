@@ -1,0 +1,191 @@
+package sinty.portal.validator
+
+import std.text
+import texts
+
+// The command line of a validator, read the way GLib's GOption reads it.
+struct Options {
+    // Asks to validate inside a sandbox.
+    Sandbox bool
+    // Holds the file to read, when --path was given.
+    Path String
+    // Tells that --path was given, even empty.
+    PathGiven bool
+    // Holds the descriptor to read, or -1.
+    Descriptor i32
+    // Holds the icon ruleset, when the validator takes one.
+    Ruleset String
+    // Asks for the usage text.
+    Help bool
+    // Holds why the command line was refused, or nothing.
+    Failure String
+}
+
+// Reads `given`, stopping at the first option GOption would refuse or at
+// a help option. `rulesets` accepts --ruleset with the icon rulesets.
+fn Parse(given texts.List, rulesets bool) Options {
+    var options = Options {
+        Sandbox = false
+        Path = ""
+        PathGiven = false
+        Descriptor = -1
+        Ruleset = ""
+        Help = false
+        Failure = ""
+    }
+    var index = 0
+    while index >= 0 && index < given.Len() {
+        index = readOption(&options, given, index, rulesets)
+    }
+    options
+}
+
+// Reads the option at `index`, with its value. Returns where the next one
+// starts, or -1 when reading stops.
+fn readOption(
+    &options Options,
+    given texts.List,
+    start i32,
+    rulesets bool
+) i32 {
+    const word = given.At(start)
+    const index = start + 1
+    if word == "--" return -1
+    if !text.StartsWith(word, "-") || word == "-" return index
+    if isHelp(word) {
+        options.Help = true
+        return -1
+    }
+    const named = optionName(word)
+    if !known(named, rulesets) {
+        options.Failure = "Unknown option " + word
+        return -1
+    }
+    if named == "--sandbox" {
+        options.Sandbox = true
+        return index
+    }
+    takeValue(&options, given, index, named)
+}
+
+// Applies the value of option `named`, written after = or as the word at
+// `index`. Returns where the next option starts, or -1 when reading stops.
+fn takeValue(
+    &options Options,
+    given texts.List,
+    index i32,
+    named String
+) i32 {
+    const word = given.At(index - 1)
+    var next = index
+    var value = text.Copy(texts.Cut(word, "=").After)
+    if !text.Contains(word, "=") {
+        if index >= given.Len() {
+            options.Failure = "Missing argument for " + named
+            return -1
+        }
+        value = text.Copy(given.At(index))
+        next += 1
+    }
+    options.Failure = apply(&options, named, value)
+    if options.Failure != "" return -1
+    next
+}
+
+fn isHelp(word String) bool {
+    word == "-h" || word == "--help" || word == "-?" || word == "--help-all"
+}
+
+fn optionName(word String) String {
+    if !text.StartsWith(word, "--") return text.Copy(word)
+    text.Copy(texts.Cut(word, "=").Before)
+}
+
+fn known(name String, rulesets bool) bool {
+    if name == "--sandbox" || name == "--path" || name == "--fd" return true
+    rulesets && name == "--ruleset"
+}
+
+fn apply(&options Options, name String, value String) String {
+    if name == "--path" {
+        options.Path = text.Copy(value)
+        options.PathGiven = true
+        return ""
+    }
+    if name == "--ruleset" {
+        if value != "desktop" && value != "notification" {
+            return "Invalid ruleset '" + value +
+                "'. Accepted values are: desktop, notification"
+        }
+        options.Ruleset = text.Copy(value)
+        return ""
+    }
+    const parsed = parseInteger(value)
+    if parsed.failure == "range" {
+        return "Integer value “" + value + "” for " + name + " out of range"
+    }
+    if parsed.failure != "" {
+        return "Cannot parse integer value “" + value + "” for " + name
+    }
+    options.Descriptor = parsed.value
+    ""
+}
+
+// A whole number as strtoll reads it with base 0, or why it is not one.
+struct integer {
+    value i32
+    failure String
+}
+
+fn parseInteger(value String) integer {
+    var digits = text.Copy(value)
+    var negative = false
+    if text.StartsWith(digits, "-") || text.StartsWith(digits, "+") {
+        negative = text.StartsWith(digits, "-")
+        digits = texts.Slice(digits, 1, text.ByteLen(digits))
+    }
+    const base = baseOf(digits)
+    const body = withoutPrefix(digits, base)
+    if body == "" return integer { value = 0 failure = "parse" }
+    const number = texts.ParseUnsigned(body, base, 64) else {
+        return integer { value = 0 failure = numberFailure(body, base) }
+    }
+    if number > 2147483648 || (!negative && number == 2147483648) {
+        return integer { value = 0 failure = "range" }
+    }
+    const small = i64.From(number) else {
+        return integer { value = 0 failure = "range" }
+    }
+    var signed = small
+    if negative {
+        signed = 0 - small
+    }
+    const narrowed = i32.From(signed) else {
+        return integer { value = 0 failure = "range" }
+    }
+    integer { value = narrowed failure = "" }
+}
+
+fn baseOf(digits String) u64 {
+    if text.StartsWith(digits, "0x") || text.StartsWith(digits, "0X") return 16
+    if text.StartsWith(digits, "0") && text.ByteLen(digits) > 1 return 8
+    10
+}
+
+fn withoutPrefix(digits String, base u64) String {
+    if base == 16 return texts.Slice(digits, 2, text.ByteLen(digits))
+    text.Copy(digits)
+}
+
+// Digits the base takes, but too many of them, overflow; anything else
+// does not parse.
+fn numberFailure(body String, base u64) String {
+    const symbols = texts.Slice("0123456789abcdef", 0, base)
+    var index u64 = 0
+    while index < text.ByteLen(body) {
+        const symbol = texts.Lower(texts.Slice(body, index, index + 1))
+        if !text.Contains(symbols, symbol) return "parse"
+        index += 1
+    }
+    "range"
+}
