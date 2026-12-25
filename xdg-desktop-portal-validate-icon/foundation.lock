@@ -2,10 +2,10 @@ format foundation.lock/v1
 root sinty.portal.validate.icon 0.1.0
 target linux
 foreign c icon-native 0.1.0 path native abi c/v1 sha256:f018a568bef9af2b188822b4d7d359664306b3c8b6d80b5eb5c3e4ada1a1801b
-package linux 0.2.18 sha256:9513889ccdc4406297351ebeedf0f487e7f0c2b607a054756ab7fcba2e242112 registry foundation
+package linux 0.2.20 sha256:887a0da74bf6ea129168806b16dbd9c2d13f0626cb306fba11c3186c1b7be5ba registry foundation
 package sandbox 0.1.2 sha256:b956360b8f14994042d6b0c304259c9c6529cb004f11cf7733e691d88af23afb registry foundation
 package sinty.portal.validator 0.1.0 sha256:7999a8c0313c01d6c44d786f1dd9ab40396e87208fd215711833e0361e4a289c path ../validator
-package texts 0.1.13 sha256:ab79182f14549ba1a68f6a2b6538d8a146d5d1ae2da0faaadceecc5fdee9231f registry foundation
+package texts 0.1.15 sha256:961d67d441c18041d282dbe616d643eba360eaa2ec1671c8c41671858d9e9abe registry foundation
 edge linux texts
 edge sandbox linux
 edge sandbox texts
