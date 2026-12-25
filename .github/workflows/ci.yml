@@ -48,10 +48,10 @@ jobs:
 
       - name: Verify source
         run: |
+          "$RUNNER_TEMP/foundation" test .
           for member in validator xdg-desktop-portal-validate-icon xdg-desktop-portal-validate-sound; do
             foundationc imports --check "$member"
             foundationc format --check "$member"
             foundationc lint "$member"
           done
-          "$RUNNER_TEMP/foundation" test .
           "$RUNNER_TEMP/foundation" build . -o build
